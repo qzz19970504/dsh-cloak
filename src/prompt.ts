@@ -2,14 +2,12 @@ import { spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import type { PromptRequest } from './cloak.js'
+import { MAX_SECRET_BYTES as MAX_FIELD, MAX_TOTAL_BYTES as MAX_TOTAL, type PromptRequest } from './cloak.js'
 import { page } from './page.js'
 
-const MAX_FIELD = 64 * 1024
-const MAX_TOTAL = 256 * 1024
 const MAX_BODY = MAX_TOTAL * 6 + 16 * 1024 // JSON escaping plus field names
 
-type Answer = { values: string[], reuse: boolean } | null
+type Answer = { values: string[], reuse: boolean | '15m' | '1h' } | null
 
 // URL is generated locally. Never delegate it to a shell, or echo opener diagnostics.
 function openSystemBrowser(url: string): Promise<void> {
@@ -30,8 +28,10 @@ function exactKeys(obj: unknown, keys: string[]): obj is Record<string, unknown>
     && Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k))
 }
 
-function submission(body: unknown, missing: PromptRequest['missing']): Answer {
-  if (!exactKeys(body, ['values', 'reuse']) || typeof body.reuse !== 'boolean') return null
+function submission(body: unknown, missing: PromptRequest['missing'], budget: number): Answer {
+  if (!exactKeys(body, ['values', 'reuse'])) return null
+  const { reuse } = body
+  if (typeof reuse !== 'boolean' && reuse !== '15m' && reuse !== '1h') return null
   if (!exactKeys(body.values, missing.map(s => s.name))) return null
   let total = 0
   const values: string[] = []
@@ -41,10 +41,10 @@ function submission(body: unknown, missing: PromptRequest['missing']): Answer {
     if (kind === 'env' && /[\r\n]/.test(value)) return null
     const size = Buffer.byteLength(value)
     total += size
-    if (size > MAX_FIELD || total > MAX_TOTAL) return null
+    if (size > MAX_FIELD || total > budget) return null
     values.push(value)
   }
-  return { values, reuse: body.reuse }
+  return { values, reuse }
 }
 
 function readJson(req: IncomingMessage, res: ServerResponse, accept: (body: unknown) => void) {
@@ -74,21 +74,30 @@ function readJson(req: IncomingMessage, res: ServerResponse, accept: (body: unkn
 
 /** One authenticated submission (or cancellation) per loopback listener. */
 export async function requestSecrets(
-  { input, missing, signal }: PromptRequest,
+  { input, missing, signal, byteBudget, reusedUntil }: PromptRequest,
   openBrowser: (url: string) => Promise<void> = openSystemBrowser,
   timeoutMs = 180_000,
 ): Promise<Answer> {
   if (signal.aborted) return null
   const token = randomBytes(32).toString('base64url')
   const expected = Buffer.from('Bearer ' + token)
-  const expiresAt = Date.now() + timeoutMs
   // Project metadata only. Never serialize the runtime's input object directly.
   const names = new Set(missing.map(s => s.name))
+  const reused = input.secrets.map(s => s.name).filter(name => !names.has(name))
+  const deadlines = Object.fromEntries(reused.flatMap(name => {
+    const until = reusedUntil?.[name]
+    return typeof until === 'number' && Number.isSafeInteger(until) ? [[name, until]] : []
+  }))
+  const budget = Math.min(byteBudget ?? MAX_TOTAL, MAX_TOTAL)
+  const deadline = Date.now() + timeoutMs
+  const expiresAt = Math.min(deadline, ...Object.values(deadlines))
+  if (expiresAt < deadline && expiresAt <= Date.now()) return null
   const details = JSON.stringify({
     description: input.description, command: input.command, script_path: input.script_path,
     cwd: resolve(input.cwd ?? '.'), expiresAt,
     missing: missing.map(({ name, kind }) => ({ name, kind })),
-    reused: input.secrets.map(s => s.name).filter(name => !names.has(name)),
+    reused, reusedUntil: reusedUntil ? deadlines : undefined,
+    byteBudget: byteBudget === undefined ? undefined : budget,
   })
   return new Promise<Answer>((done, fail) => {
     let host = ''
@@ -125,7 +134,7 @@ export async function requestSecrets(
           res.end(details)
           return
         }
-        const answer = req.url === '/cancel' ? null : submission(body, missing)
+        const answer = req.url === '/cancel' ? null : submission(body, missing, budget)
         if (req.url === '/submit' && !answer) return reject(400)
         finish(answer, res)
       })
@@ -143,12 +152,14 @@ export async function requestSecrets(
       } else server.closeAllConnections()
     }
     const abort = () => finish(null)
-    const timer = setTimeout(() => finish(new Error('PROMPT_TIMEOUT')), timeoutMs)
+    const expire = () => finish(expiresAt < deadline ? null : new Error('PROMPT_TIMEOUT'))
+    const timer = setTimeout(expire, Math.max(0, expiresAt - Date.now()))
     server.on('error', () => finish(new Error('PROMPT_UNAVAILABLE')))
     server.setTimeout(10_000)
     server.listen(0, '127.0.0.1', () => {
       if (settled) return void server.close()
       if (signal.aborted) return abort()
+      if (Date.now() >= expiresAt) return expire()
       signal.addEventListener('abort', abort, { once: true })
       const address = server.address()
       if (!address || typeof address === 'string') return finish(new Error('PROMPT_UNAVAILABLE'))

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Cloak local credentials",
+    "description": "When cloak_run needs credentials, enter them below the environment card in the right sidebar. Expand the command to check it and the working directory before you submit. Local full-access sessions only. Scripts can read and transmit credentials. Output masking cannot catch every disclosure."
+  }
+}

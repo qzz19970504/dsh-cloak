@@ -1,5 +1,5 @@
 // Use the real form server. Only replace launching a visible browser.
-import { watch, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 
 const moduleUrl = file => new URL(file, process.argv[2])
 const { serve } = await import(moduleUrl('mcp.js'))
@@ -18,12 +18,7 @@ async function open(url) {
     return response.json()
   }
   const { description, missing, reused } = await post('/details')
-  if (description === 'revoke') {
-    const events = watch('.', { signal: AbortSignal.timeout(8000) })
-    const ready = writeFile('ready', JSON.stringify({ missing, reused }))
-    for await (const { filename } of events) if (filename === 'resume') break
-    await ready
-  }
+  if (description === 'revoke') return writeFile('ready', JSON.stringify({ missing, reused }))
   if (description === 'SIGINT' || description === 'SIGTERM') {
     // Sending a real signal with process.kill on Windows forcefully kills the target.
     process.emit(description)
@@ -37,14 +32,15 @@ async function open(url) {
   const values = Object.fromEntries(missing.map(({ name, kind }) => [name,
     kind === 'file' ? 'synthetic-key\nline-two\n' : 'synthetic-token$"42',
   ]))
-  await post('/submit', { values, reuse: description === 'reuse' })
+  const reuse = ['15m', '1h'].includes(description) ? description : description === 'reuse'
+  await post('/submit', { values, reuse })
 }
 
 const cloak = new Cloak(async request => {
   try {
     return await requestSecrets(request, open)
   } finally {
-    if (request.input.description === 'wait') await writeFile('form-closed', '')
+    if (['wait', 'revoke'].includes(request.input.description)) await writeFile('form-closed', '')
   }
 })
 await serve(cloak)

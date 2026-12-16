@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -122,7 +122,19 @@ test('SDK cancellation closes a pending form and permits another call', { timeou
   assert.equal(text(await call('cloak_run', { ...run, description: 'cancel' })), 'CANCELLED')
 })
 
-test('clearing a cached credential while a second one is requested prevents launch', async t => {
+for (const duration of ['15m', '1h']) {
+  test(`${duration} reuse survives an SDK call, remains private and can be cleared`, async t => {
+    const { call } = await connect(t, true)
+    const result = await call('cloak_run', { ...run, description: duration })
+    assert.deepEqual(result.structuredContent, { exit_code: 0, stdout: '[REDACTED:MCP_TEST_TOKEN]', stderr: '' })
+    assert.deepEqual(json(await call('cloak_list')), [{ ...env, kind: 'env' }])
+    assert.deepEqual((await call('cloak_run', { ...run, description: 'cancel' })).structuredContent, result.structuredContent)
+    assert.deepEqual(json(await call('cloak_clear', env)), { cleared: 1 })
+    assert.deepEqual(json(await call('cloak_list')), [])
+  })
+}
+
+test('clearing a cached credential immediately closes a dependent form and prevents launch', async t => {
   const { call, cwd } = await connect(t, true)
   assert.equal((await call('cloak_run', { ...run, description: 'reuse' })).structuredContent.exit_code, 0)
   const pending = call('cloak_run', {
@@ -133,7 +145,7 @@ test('clearing a cached credential while a second one is requested prevents laun
     missing: [key], reused: [env.name],
   }), { timeout: 5000 })
   assert.deepEqual(json(await call('cloak_clear', env)), { cleared: 1 })
-  await writeFile(join(cwd, 'resume'), 'submit')
+  await t.waitFor(() => assert.ok(existsSync(join(cwd, 'form-closed'))), { timeout: 4000 })
   assert.equal(text(await pending), 'CANCELLED')
   assert.equal(existsSync(join(cwd, 'unexpected')), false)
   assert.deepEqual(json(await call('cloak_list')), [])

@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { spawn } from 'node:child_process'
+import { ChildProcess, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { Script } from 'node:vm'
 
@@ -29,7 +29,10 @@ async function start(t, options = {}) {
   const requestSecrets = await load()
   const controller = new AbortController()
   const opened = Promise.withResolvers()
-  const result = requestSecrets({ input: options.input ?? input, missing: [env, file], signal: controller.signal }, async url => {
+  const result = requestSecrets({
+    input: options.input ?? input, missing: [env, file], signal: controller.signal,
+    byteBudget: options.byteBudget, reusedUntil: options.reusedUntil,
+  }, async url => {
     opened.resolve(new URL(url))
     await options.open?.()
   }, options.timeoutMs ?? 5000)
@@ -58,19 +61,103 @@ async function closed(url) {
   await assert.rejects(send(url, '/details'), { code: 'ECONNREFUSED' })
 }
 
-test('preview opens only the fake prompt and prints the status and count', { timeout: 5000 }, async t => {
-  const preview = spawn(process.execPath, ['tests/preview.mjs'], { stdio: ['ignore', 'pipe', 'pipe'] })
+test('standalone stdio opens the default browser once without launching an app worker', async t => {
+  const requestSecrets = await load()
+  const programs = []
+  t.mock.method(ChildProcess.prototype, 'spawn', spec => {
+    programs.push(spec.file.split(/[\\/]/).at(-1))
+    throw Error('no actual browser')
+  })
+  await assert.rejects(requestSecrets({ input, missing: [env, file], signal: new AbortController().signal }), { message: 'BROWSER_OPEN_FAILED' })
+  assert.deepEqual(programs, [process.platform === 'win32' ? 'rundll32.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open'])
+})
+
+async function previewFixture(t, flags, values) {
+  const preview = spawn(process.execPath, ['tests/preview.mjs', ...flags], { stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { if (preview.exitCode === null) preview.kill() })
   const exited = once(preview, 'close')
   const lines = createInterface({ input: preview.stdout })[Symbol.asyncIterator]()
   const first = await lines.next()
   assert.equal(first.done, false, 'preview must open a prompt from the selected build')
   const url = new URL(first.value)
-  const values = { DEMO_TOKEN: 'fixture-token', DEMO_KEY: 'fixture-file\nsecond-line' }
+  const details = JSON.parse((await send(url, '/details')).text)
+  assert.deepEqual(details.missing.map(item => item.name), Object.keys(values))
   assert.equal((await send(url, '/submit', { values, reuse: false })).status, 200)
-  assert.deepEqual(JSON.parse((await lines.next()).value), { status: 'submitted', count: 2 })
+  assert.deepEqual(JSON.parse((await lines.next()).value), { status: 'submitted', count: Object.keys(values).length })
   assert.equal((await lines.next()).done, true)
   assert.deepEqual(await exited, [0, null])
+  return details
+}
+
+test('preview supports single-field and multiline requests without executing commands or printing values', { timeout: 10000 }, async t => {
+  const single = await previewFixture(t, ['--single'], { DEMO_API_KEY: 'demo-123' })
+  assert.deepEqual(single.reused, [])
+  const multi = await previewFixture(t, [], { DEMO_TOKEN: 'fixture-token', DEMO_KEY: 'fixture-file\nsecond-line' })
+  assert.ok(multi.reusedUntil.DEMO_USER > Date.now())
+  const long = await previewFixture(t, ['--single', '--long'], { DEMO_API_KEY: 'demo-123' })
+  assert.ok(long.command.length > 500)
+})
+
+test('terminal form shows four explicit durations with single-use selected by default', async t => {
+  const { url } = await start(t)
+  const html = await (await fetch(url.origin)).text()
+  const choices = [...html.matchAll(/<input [^>]*name="scope"[^>]*value="([^"]+)"([^>]*)>/g)]
+  assert.deepEqual(choices.map(m => m[1]), ['once', '15m', '1h', 'process'])
+  assert.deepEqual(choices.filter(m => m[2].includes('checked')).map(m => m[1]), ['once'])
+  for (const term of ['role="timer"', '15 分钟', '1 小时', 'byteBudget', 'reusedUntil', 'crispEdges']) {
+    assert.ok(html.includes(term), term)
+  }
+})
+
+test('duration input accepts only supported TTLs and booleans', async t => {
+  for (const reuse of ['15m', '1h']) {
+    const { url, result } = await start(t)
+    for (const invalid of ['15', '15min', '90m', '1H', 'process', 900, null, ['15m']]) {
+      assert.equal((await send(url, '/submit', { ...submission, reuse: invalid })).status, 400)
+    }
+    assert.equal((await send(url, '/submit', { ...submission, reuse })).status, 200)
+    assert.equal((await result).reuse, reuse)
+  }
+})
+
+test('reused credential metadata narrows the deadline without exposing unrelated names or values', async t => {
+  const until = Date.now() + 3500
+  const { url } = await start(t, {
+    reusedUntil: { [cached.name]: until, [env.name]: 1, NEVER_REQUESTED: 2 },
+    byteBudget: 128,
+  })
+  const details = JSON.parse((await send(url, '/details')).text)
+  assert.equal(details.expiresAt, until)
+  assert.equal(details.byteBudget, 128)
+  assert.deepEqual(details.reusedUntil, { [cached.name]: until })
+})
+
+test('expired reusable inputs never open a window and invalidate a waiting form', async t => {
+  const requestSecrets = await load()
+  let opens = 0
+  const answer = await requestSecrets({
+    input, missing: [env, file], signal: new AbortController().signal,
+    reusedUntil: { [cached.name]: Date.now() - 1 },
+  }, async () => { opens++ })
+  assert.equal(answer, null)
+  assert.equal(opens, 0)
+  const { url, result } = await start(t, { reusedUntil: { [cached.name]: Date.now() + 300 } })
+  assert.equal(await result, null)
+  await closed(url)
+})
+
+test('UTF-8 credential sizes are checked against the remaining budget, including zero', async t => {
+  const body = { values: { DEMO_ENV: '假', DEMO_FILE: '值' }, reuse: false }
+  const { url, result } = await start(t, { byteBudget: 6 })
+  const tooLarge = await send(url, '/submit', { ...body, values: { ...body.values, DEMO_ENV: '假a' } })
+  assert.equal(tooLarge.status, 400)
+  assert.ok(!tooLarge.text.includes('假'))
+  assert.equal((await send(url, '/submit', body)).status, 200)
+  assert.deepEqual(await result, { values: ['假', '值'], reuse: false })
+  const empty = await start(t, { byteBudget: 0 })
+  assert.equal((await send(empty.url, '/submit', body)).status, 400)
+  assert.equal((await send(empty.url, '/cancel')).status, 200)
+  assert.equal(await empty.result, null)
 })
 
 test('GET / is a static, non-cacheable shell. Only authenticated POST reveals task details', async t => {

@@ -24,9 +24,17 @@ export const runSchema = z.strictObject({
 export type RunInput = z.output<typeof runSchema>
 export type SecretSpec = RunInput['secrets'][number]
 export type Credential = SecretSpec & { value: string }
-export type PromptRequest = { input: RunInput, missing: SecretSpec[], signal: AbortSignal }
-export type Prompt = (request: PromptRequest) => Promise<{ values: string[], reuse: boolean } | null>
+export type PromptRequest = {
+  input: RunInput
+  missing: SecretSpec[]
+  signal: AbortSignal
+  byteBudget?: number
+  reusedUntil?: Record<string, number>
+}
+type Reuse = boolean | '15m' | '1h'
+export type Prompt = (request: PromptRequest) => Promise<{ values: string[], reuse: Reuse } | null>
 export type RunResult = { exit_code: number, stdout: string, stderr: string }
+type Entry = { secret: Credential, revoked: AbortController, until?: number, timer?: NodeJS.Timeout }
 
 async function ask(prompt: Prompt, request: PromptRequest) {
   const { signal } = request
@@ -57,19 +65,52 @@ function validate(secrets: Credential[]) {
 }
 
 export class Cloak {
-  private readonly cache = new Map<string, Credential>()
+  readonly #cache = new Map<string, Entry>()
   private busy = false
 
   constructor(private readonly prompt: Prompt) {}
 
+  #forget(name: string): number {
+    const entry = this.#cache.get(name)
+    if (!entry) return 0
+    this.#cache.delete(name)
+    clearTimeout(entry.timer)
+    entry.revoked.abort()
+    return 1
+  }
+
+  // Timers may run late after sleep or a blocked event loop.
+  #expire() {
+    const now = Date.now()
+    for (const [name, entry] of this.#cache) {
+      if (entry.until !== undefined && now >= entry.until) this.#forget(name)
+    }
+  }
+
+  #remember(secrets: Iterable<Credential>, reuse: Exclude<Reuse, false>) {
+    const duration = reuse === true ? undefined : reuse === '15m' ? 900_000 : 3_600_000
+    const now = Date.now()
+    for (const secret of secrets) {
+      const { name } = secret
+      const entry: Entry = { secret, revoked: new AbortController() }
+      if (duration !== undefined) {
+        entry.until = now + duration
+        entry.timer = setTimeout(() => this.#forget(name), duration).unref()
+      }
+      this.#cache.set(name, entry)
+    }
+  }
+
   list(): SecretSpec[] {
-    return Array.from(this.cache.values(), ({ name, kind }) => ({ name, kind }))
+    this.#expire()
+    return Array.from(this.#cache.values(), ({ secret: { name, kind } }) => ({ name, kind }))
   }
 
   clear(name?: string): number {
-    if (name !== undefined) return Number(this.cache.delete(name))
-    const count = this.cache.size
-    this.cache.clear()
+    this.#expire()
+    if (name !== undefined) return this.#forget(name)
+    const count = this.#cache.size
+    for (const key of this.#cache.keys()) this.#forget(key)
     return count
   }
 
@@ -82,31 +123,47 @@ export class Cloak {
     if ((input.command === undefined) === (input.script_path === undefined)) throw Error('INVALID_INPUT')
     const names = new Set(input.secrets.map(s => s.name.toUpperCase()))
     if (names.size !== input.secrets.length) throw Error('INVALID_INPUT')
+    this.#expire()
+    let byteBudget = MAX_TOTAL_BYTES
+    const deadlines = new Map<string, number>()
+    const signals = [signal]
     const missing = input.secrets.filter(spec => {
-      const saved = this.cache.get(spec.name)
-      if (saved && saved.kind !== spec.kind) throw Error('KIND_MISMATCH')
-      return !saved
+      const saved = this.#cache.get(spec.name)
+      if (!saved) return true
+      if (saved.secret.kind !== spec.kind) throw Error('KIND_MISMATCH')
+      byteBudget -= Buffer.byteLength(saved.secret.value)
+      if (saved.until !== undefined) deadlines.set(spec.name, saved.until)
+      signals.push(saved.revoked.signal)
+      return false
     })
+    // Each missing value must contain at least one UTF-8 byte.
+    if (byteBudget < missing.length) throw Error('INVALID_CREDENTIAL')
     this.busy = true
     try {
       const provided = new Map<string, Credential>()
-      let reuse = false
+      let reuse: Reuse = false
       if (missing.length) {
-        const answer = await ask(this.prompt, { input, missing, signal })
-        if (answer === null || signal.aborted) throw Error('CANCELLED')
-        if (!Array.isArray(answer.values) || answer.values.length !== missing.length || typeof answer.reuse !== 'boolean') {
+        // Revoke only forms that depend on the evicted credentials.
+        const waiting = AbortSignal.any(signals)
+        const answer = await ask(this.prompt, {
+          input, missing, signal: waiting, byteBudget, reusedUntil: Object.fromEntries(deadlines),
+        })
+        this.#expire()
+        if (answer === null || waiting.aborted) throw Error('CANCELLED')
+        if (!Array.isArray(answer.values) || answer.values.length !== missing.length ||
+          (typeof answer.reuse !== 'boolean' && answer.reuse !== '15m' && answer.reuse !== '1h')) {
           throw Error('INVALID_CREDENTIAL')
         }
         missing.forEach((spec, i) => provided.set(spec.name, { ...spec, value: answer.values[i]! }))
         reuse = answer.reuse
       }
       const credentials = input.secrets.map(({ name }) => {
-        const secret = provided.get(name) ?? this.cache.get(name)
+        const secret = provided.get(name) ?? this.#cache.get(name)?.secret
         if (!secret) throw Error('CANCELLED') // revoked during the prompt
         return secret
       })
       validate(credentials)
-      if (reuse) for (const [name, secret] of provided) this.cache.set(name, secret)
+      if (reuse) this.#remember(provided.values(), reuse)
       return await runBash(input, credentials, signal)
     } finally {
       this.busy = false

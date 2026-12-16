@@ -5,3 +5,10 @@ output/
 .env
 .env.*
 *.log
+
+# Local assets from the retired pixel font
+/dsh/fonts/fusion-pixel.woff2
+/dsh/fonts/OFL.txt
+/dsh/fonts/LICENSES/ark-pixel/OFL.txt
+/dsh/fonts/LICENSES/cubic-11/OFL.txt
+/dsh/fonts/LICENSES/galmuri/LICENSE.txt

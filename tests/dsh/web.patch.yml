@@ -1,0 +1,10 @@
+# Test-only second overlay for an isolated DSH Web process. Load the MCP overlay first.
+- id: web-runtime
+  config:
+    publicUrl: !!js ctx.webStartup.publicUrl
+    surfaceContext: true
+    openBrowser: !!js ctx.webStartup.openBrowser
+    printUrl: false
+- insert:
+    - id: cloak-local-check
+      name: './check.mjs'
