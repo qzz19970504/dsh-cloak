@@ -1,0 +1,4 @@
+- insert:
+    - id: cloak
+      name: dsh-cloak
+      config: {}

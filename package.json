@@ -1,0 +1,31 @@
+{
+  "name": "dsh-cloak",
+  "version": "0.1.4",
+  "description": "Session-scoped credential prompts for local Bash tasks in DeepSeek Harness (DSH)",
+  "homepage": "https://github.com/qzz19970504/dsh-cloak#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/qzz19970504/dsh-cloak.git" },
+  "keywords": ["dsh-plugin", "deepseek-harness", "credentials", "bash"],
+  "private": true,
+  "type": "module",
+  "engines": { "dsh": "^0.3.0-rc.2", "node": ">=22.14.0" },
+  "exports": {
+    ".": "./dsh/host.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["dsh", "dist", "vendor", "client.js", "locale", "cordis.patch.yml", "icon.svg", "README.md", "CHANGELOG.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-theme"
+      ]
+    }
+  }
+}
