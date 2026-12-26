@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "title": { "en": "DSH Cloak", "zh": "DSH Cloak 本机凭证" },
+  "description": {
+    "en": "Prebuilt Cloak bundles for DeepSeek Harness, pinned to Git commits.",
+    "zh": "适用于 DeepSeek Harness 的 Cloak 预构建插件，每个版本固定到一个 Git 提交。"
+  },
+  "plugins": [
+    {
+      "name": "dsh-cloak",
+      "title": { "en": "Cloak local credentials", "zh": "Cloak 本机凭证" },
+      "description": {
+        "en": "Enter credentials for local Bash tasks in a separate panel. Reuse them within a session and see which sessions need input. Local full access only. Review commands before submitting: scripts can read and transmit the values.",
+        "zh": "在独立面板中为本机 Bash 任务填写凭证，支持会话内复用和待应答提醒。仅限本机完全访问会话。提交前请核对命令，脚本可读取并发送凭证。"
+      },
+      "author": "qzz19970504",
+      "homepage": "https://github.com/qzz19970504/dsh-cloak#readme",
+      "repository": { "url": "https://github.com/qzz19970504/dsh-cloak" },
+      "icon": "https://raw.githubusercontent.com/qzz19970504/dsh-cloak/afc2404e00c80bfdcaead0b6b849a42c673e197e/icon.svg",
+      "metadata": {
+        "keywords": ["DeepSeek Harness", "DSH", "Cloak", "Bash", "credentials", "secrets", "凭证", "密码", "环境变量", "临时文件", "输出脱敏", "会话复用"]
+      },
+      "versions": [
+        {
+          "version": "0.1.4",
+          "publishTimestamp": 1798298892,
+          "engines": { "dsh": "^0.3.0-rc.2" },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/qzz19970504/dsh-cloak",
+            "commit": "afc2404e00c80bfdcaead0b6b849a42c673e197e"
+          }
+        }
+      ]
+    }
+  ]
+}

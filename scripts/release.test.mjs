@@ -10,7 +10,25 @@ import { pathToFileURL } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
-const versions = { 'cloak-mcp': '0.1.0', 'dsh-cloak': '0.1.3' }
+const versions = { 'cloak-mcp': '0.1.0', 'dsh-cloak': '0.1.4' }
+
+test('the public DSH index pins the native package, not the MCP source tree', async () => {
+  const json = async path => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'))
+  const native = await json('../dsh/package.json')
+  const index = await json('../index.json')
+  assert.equal(index.format, 1)
+  const plugin = index.plugins.find(entry => entry.name === native.name)
+  assert.ok(plugin?.title.zh && plugin.title.en && plugin.description.zh && plugin.description.en)
+  const entry = plugin.versions.find(item => item.version === native.version)
+  assert.equal(entry.engines.dsh, native.engines.dsh)
+  assert.ok(Number.isInteger(entry.publishTimestamp) && entry.publishTimestamp > 0)
+  assert.equal(entry.source.type, 'git')
+  assert.equal(entry.source.url, 'https://github.com/qzz19970504/dsh-cloak')
+  assert.match(entry.source.commit, /^[0-9a-f]{40}$/)
+  assert.equal(entry.source.path, undefined)
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
+  assert.ok(readme.includes('https://raw.githubusercontent.com/qzz19970504/dsh-cloak/main/index.json'))
+})
 
 test('native builds use a versioned folder and exclude font assets and shared dist', async t => {
   const { build, defaultBundle } = await import('../dsh/build.mjs')
@@ -38,6 +56,7 @@ test('a native-only release keeps the previous archives and their checksums unch
     'dsh-cloak-0.1.0.zip', 'cloak-mcp-0.1.0.zip', 'SHA256SUMS',
     'dsh-cloak-0.1.1.zip', 'dsh-cloak-0.1.1.zip.sha256',
     'dsh-cloak-0.1.2.zip', 'dsh-cloak-0.1.2.zip.sha256',
+    'dsh-cloak-0.1.3.zip', 'dsh-cloak-0.1.3.zip.sha256',
   ]
   for (const name of old) await writeFile(join(dir, name), 'previous-' + name)
   await release(dir, { nativeOnly: true })
