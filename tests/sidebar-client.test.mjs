@@ -16,7 +16,83 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 const panelSlot = 'shell.overlay'
 const cardSlot = 'conversation.session.panel.environment.row'
 const inputSlot = 'conversation.input.overlay'
+const dockSlot = 'conversation.input.dock'
 const submission = { values: { DEMO_TOKEN: 'fake-value' }, reuse: '15m' }
+
+test('the prompt aligns with the timeline card edges, not the full dock or composer', async () => {
+  const { cloakPosition } = await import('../dsh/client.js')
+  // Screen pixels from the two portrait references; the probes report CSS pixels.
+  for (const [screen, start, end, barLeft, barRight] of [[1512, 58, 1443, 82, 1419], [1074, 77, 1040, 101, 1016]]) {
+    const scale = 1.5
+    const input = { left: start / scale, width: (end - start) / scale, top: 720 }
+    const dock = { left: 0, width: screen / scale, top: 410, height: 254 }
+    const rect = cloakPosition({ width: screen / scale, height: 900 }, { input, dock })
+    assert.equal(Math.round(rect.left * scale), barLeft)
+    assert.equal(Math.round((rect.left + rect.width) * scale), barRight)
+    assert.equal(rect.top + rect.height, dock.top + dock.height - 8)
+  }
+})
+
+test('the inset tracks a fractional composer even with a side card, without changing right placement', async () => {
+  const { cloakPosition } = await import('../dsh/client.js')
+  const viewport = { width: 1600, height: 855 }
+  const card = { left: 1296, right: 1580, bottom: 610, width: 284, height: 484 }
+  const input = { left: 384.25, top: 740, right: 1261, width: 876.75 }
+  const dock = { ...input, top: 679, height: 0 }
+  assert.deepEqual(cloakPosition(viewport, { card, input, dock }),
+    { left: 400.25, top: 425, width: 844.75, height: 246 })
+  assert.deepEqual(cloakPosition(viewport, { placement: 'right', card, input }),
+    { left: 1288, top: 629, width: 300, height: 214 })
+})
+
+test('the panel uses its reserved row instead of covering previous dock entries', async () => {
+  const { cloakPosition } = await import('../dsh/client.js')
+  for (const height of [148, 210.75, 254]) {
+    const dock = { left: 18, top: 355, width: 354, height, bottom: 355 + height }
+    const rect = cloakPosition({ width: 390, height: 844 }, { dock })
+    assert.equal(rect.left, 34)
+    assert.equal(rect.width, 322)
+    assert.equal(rect.top, dock.top)
+    assert.equal(rect.top + rect.height, dock.bottom - 8)
+  }
+})
+
+test('the right option also avoids the progress bar when the sidebar is folded', async () => {
+  const { cloakPosition } = await import('../dsh/client.js')
+  const dock = { left: 18, right: 372, width: 354, top: 510, height: 0 }
+  const input = { left: 8, right: 382, width: 374, top: 568 }
+  const rect = cloakPosition({ width: 390, height: 844 }, { placement: 'right', dock, input })
+  assert.equal(rect.width, 300)
+  assert.ok(rect.top + rect.height <= dock.top - 8)
+})
+
+test('the progress row falls back to the composer, then the visible viewport', async () => {
+  const { cloakPosition } = await import('../dsh/client.js')
+  assert.equal(typeof cloakPosition, 'function')
+  const viewport = { width: 400, height: 730 }
+  const input = { left: 16, top: 510, width: 368 }
+  for (const dock of [undefined, { width: 0, left: 0, top: 0 }]) {
+    const rect = cloakPosition(viewport, { dock, input })
+    assert.equal(rect.left, 32)
+    assert.equal(rect.width, 336)
+    assert.equal(rect.top + rect.height, 502)
+  }
+  const rect = cloakPosition(viewport, {})
+  assert.equal(rect.left * 2 + rect.width, viewport.width)
+  assert.ok(rect.top >= 0 && rect.top + rect.height <= viewport.height)
+})
+
+test('the progress row fits zoom, keyboard offsets and a short space above the bar', async () => {
+  const { cloakPosition } = await import('../dsh/client.js')
+  assert.equal(typeof cloakPosition, 'function')
+  const viewport = { width: 320, height: 284, offsetTop: 393, offsetLeft: 38 }
+  for (const top of [550, 760, 391]) {
+    const rect = cloakPosition(viewport, { dock: { left: 12, top, width: 510 } })
+    assert.ok(rect.width >= 290 && rect.left >= 38 && rect.left + rect.width <= 358)
+    assert.ok(rect.height >= 130 && rect.top >= 393 && rect.top + rect.height <= 677)
+    if (top === 550) assert.equal(rect.top + rect.height, 542)
+  }
+})
 
 test('the dock follows both card edges on wide screens and at fractional zoom', async () => {
   const { cloakDock } = await import('../dsh/client.js')
@@ -112,24 +188,40 @@ test('theme hooks are available for the lifetime of the registered client', asyn
 async function fixture(t) {
   assert.ok(existsSync('dsh/client.js'), 'create the native client registration')
   const { createCloakClient } = await import('../dsh/client.js')
-  const calls = [], slots = new Map(), listeners = new Set()
+  const calls = [], slots = new Map(), entries = new Map(), listeners = new Set()
+  const watches = [], badges = new Map()
   let session = 'a', cleanup, props
   function Panel(p) { props = p; return React.createElement('div', null, p.request?.description) }
   const ctx = {
     theme: {},
+    uiSession: { registerPendingInteraction(precedence) {
+      return (interaction, delegate) => {
+        assert.ok(precedence(interaction) < 0, 'built-in approval, question and plan review take precedence')
+        assert.equal(typeof delegate, 'function')
+        assert.ok(!badges.has(interaction.sessionId))
+        badges.set(interaction.sessionId, interaction)
+        return () => badges.delete(interaction.sessionId)
+      }
+    } },
+    locale: {
+      register(ns, dicts) { this.dicts = dicts; return () => { this.dicts = null } },
+      bind() { return key => this.dicts.zh[key] },
+    },
     connection: { rpc: { call(channel, method, params, signal) {
       assert.equal(channel, '/dsh-cloak')
       const wait = Promise.withResolvers()
-      calls.push({ method, params, signal, finish: value => wait.resolve({ ok: true, value }), fail: () => wait.reject(Error('private-error')) })
+      const requests = method === 'waiting' ? watches : calls
+      requests.push({ method, params, signal, finish: value => wait.resolve({ ok: true, value }), fail: () => wait.reject(Error('private-error')) })
       return wait.promise
     } } },
     sidebarRight: {
       mounted: { getSnapshot: () => session, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } },
     },
     slots: {
-      inject(key, register) { assert.ok([panelSlot, cardSlot, inputSlot].includes(key)); return register() },
+      inject(key, register) { assert.ok([panelSlot, cardSlot, inputSlot, dockSlot].includes(key)); return register() },
       register(entry, component) {
         assert.equal(entry.id, 'dsh-cloak')
+        entries.set(entry.name, entry)
         slots.set(entry.name, component)
         return () => slots.delete(entry.name)
       },
@@ -149,30 +241,109 @@ async function fixture(t) {
     }))
   }
   return {
-    calls, slots, dispose, markup,
+    calls, watches, badges, slots, entries, dispose, markup,
     select(id) { session = id; listeners.forEach(f => f()) },
     render(theme) { markup(panelSlot, session, theme); return props },
-    disposed() { return !slots.size && !listeners.size },
+    disposed() { return !slots.size && !listeners.size && !ctx.locale.dicts },
   }
 }
 
+test('native waiting badges stay with background sessions, without sharing form data or taking over the composer', async t => {
+  const f = await fixture(t)
+  assert.equal(f.watches.length, 1)
+  const a = { sessionId: 'a', key: 'first' }, b = { sessionId: 'b', key: 'second' }
+  f.watches[0].finish({ revision: '1', sessions: [a, b] })
+  f.calls[0].finish(details)
+  await flush()
+  assert.deepEqual([...f.badges.values()], [a, b].map(({ sessionId, key }) => ({ kind: 'question', sessionId, key: 'dsh-cloak:' + key })))
+  assert.deepEqual(f.watches[1].params, { after: '1', waitMs: 10000 })
+  const first = f.badges.get('a')
+  f.render().onMove()
+  f.select('c')
+  assert.equal(f.render(), undefined)
+  assert.equal(f.watches[1].signal.aborted, false)
+  assert.equal(f.calls.at(-1).params.sessionId, 'c')
+  f.watches[1].finish({ revision: '2', sessions: [a] })
+  await flush()
+  assert.equal(f.badges.get('a'), first)
+  assert.equal(f.badges.has('b'), false)
+  f.watches[2].finish({ revision: '3', sessions: [{ sessionId: 'a', key: 'replacement' }] })
+  await flush()
+  assert.notEqual(f.badges.get('a').key, first.key)
+  f.watches[3].finish({ revision: '4', sessions: [] })
+  await flush()
+  assert.equal(f.badges.size, 0)
+})
+
+test('native waiting badges resync after disconnect and ignore late responses after unload', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await fixture(t)
+  assert.equal(f.watches.length, 1)
+  const snapshot = { revision: '1', sessions: [{ sessionId: 'b', key: 'waiting' }] }
+  f.watches[0].finish(snapshot)
+  await flush()
+  assert.equal(f.badges.size, 1)
+  f.watches[1].fail()
+  await flush()
+  assert.equal(f.badges.size, 0)
+  t.mock.timers.tick(1200)
+  assert.equal(f.watches[2].params.after, null)
+  f.watches[2].finish(snapshot)
+  await flush()
+  assert.equal(f.badges.size, 1)
+  f.dispose()
+  assert.ok(f.watches[3].signal.aborted)
+  f.watches[3].finish({ ...snapshot, revision: '2' })
+  await flush()
+  assert.equal(f.badges.size, 0)
+  assert.equal(f.calls.length, 1, 'indicator cleanup never answers or cancels a prompt')
+})
+
 test('only the active request mounts a themed overlay and non-interactive layout probes', async t => {
   const f = await fixture(t)
-  assert.deepEqual(new Set(f.slots.keys()), new Set([panelSlot, cardSlot, inputSlot]))
+  assert.deepEqual(new Set(f.slots.keys()), new Set([panelSlot, cardSlot, inputSlot, dockSlot]))
+  assert.equal(f.entries.get(dockSlot).order, 19, 'immediately before timeline at order 20')
   for (const name of f.slots.keys()) assert.equal(f.markup(name), '')
   f.calls[0].finish(details)
   await flush()
-  for (const name of [cardSlot, inputSlot]) {
+  for (const name of [cardSlot, inputSlot, dockSlot]) {
     assert.equal(f.markup(name, 'b'), '')
     assert.match(f.markup(name), /pointer-events:none/)
     assert.doesNotMatch(f.markup(name), /demo task|DEMO_TOKEN/)
   }
+  assert.match(f.markup(dockSlot), /width:100%/)
+  assert.match(f.markup(dockSlot), /height:min\(254px, 40dvh\)/)
+  assert.doesNotMatch(f.markup(dockSlot), /position:absolute/)
   assert.equal(f.render().theme, 'dark')
   assert.equal(f.render('light').theme, 'light')
   const markup = f.markup()
   assert.match(markup, /220ms/)
   assert.match(markup, /prefers-reduced-motion/)
+  assert.match(markup, /translateY\(/)
   assert.match(markup, /translateX\(/)
+})
+
+test('switching position keeps the same active request, without starting an RPC or resetting its expiry', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const f = await fixture(t)
+  const request = { ...details, expiresAt: Date.now() + 1000 }
+  f.calls[0].finish(request)
+  await flush()
+  const first = f.render()
+  assert.equal(first.moveLabel, '移到右侧')
+  assert.match(f.markup(), /data-placement="above"/)
+  t.mock.timers.tick(900)
+  first.onMove()
+  assert.match(f.markup(), /data-placement="right"/)
+  assert.match(f.markup(dockSlot), /height:0/)
+  assert.equal(f.render().moveLabel, '移到上方')
+  assert.equal(f.render().request, request)
+  f.render().onMove()
+  assert.match(f.markup(), /data-placement="above"/)
+  assert.equal(f.render().request, request)
+  assert.equal(f.calls.length, 2)
+  t.mock.timers.tick(100)
+  assert.equal(f.render().leaving, true)
 })
 
 test('session changes abort old polls, reject stale replies, and dispose registrations', async t => {
@@ -460,6 +631,7 @@ test('generated bundle is self-contained, includes licenses and registers the co
   assert.equal(pkg.name, 'dsh-cloak')
   assert.ok(pkg.engines.dsh.includes('0.3.0-rc.2'))
   assert.equal(pkg.dsh.client.platform, 'web')
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-session'))
   assert.ok(read(pkg.dsh.bundle.patch).includes(pkg.name))
   assert.match(read(pkg.exports['./icon']), /<svg/)
   for (const locale of ['zh', 'en']) assert.ok(JSON.parse(read('locale/' + locale + '.json')).meta.description)

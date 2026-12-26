@@ -161,6 +161,77 @@ test('native tools accept only metadata, use session cwd and redact canonical an
   assert.deepEqual(await call(a, 'cloak_list', {}), [])
 })
 
+test('waiting snapshots wake for background prompts and expose only independent sidebar keys', async t => {
+  const { agent, call, pending, respond, rpc } = await fixture(t)
+  const a = agent('a'), b = agent('b')
+  const watch = async (after = null) => {
+    const result = await rpc('waiting', { after, waitMs: 1000 })
+    assert.equal(result.ok, true)
+    return result.value
+  }
+  const empty = await watch()
+  assert.deepEqual(empty.sessions, [])
+  const opening = watch(empty.revision)
+  const first = call(a)
+  const one = await opening
+  assert.notEqual(one.revision, empty.revision)
+  const prompt = await pending(a.id)
+  const key = one.sessions[0].key
+  assert.ok(key && key !== prompt.requestId)
+  assert.deepEqual(one, { revision: one.revision, sessions: [{ sessionId: 'a', key }] })
+  const second = assert.rejects(call(b), { message: 'CANCELLED' })
+  const both = await watch(one.revision)
+  assert.deepEqual(both.sessions.map(s => s.sessionId), ['a', 'b'])
+  assert.deepEqual(both.sessions[0], one.sessions[0])
+  assert.notEqual(both.sessions[1].key, key)
+  assert.equal((await respond(prompt, {})).error, 'INVALID_CREDENTIAL')
+  assert.deepEqual(await watch(), both)
+  const closing = watch(both.revision)
+  await respond(prompt, undefined, true)
+  const remaining = await closing
+  assert.deepEqual(remaining.sessions, [both.sessions[1]])
+  await first
+  await call(a) // A cache hit must not briefly publish a pending interaction.
+  assert.deepEqual(await watch(), remaining)
+  const next = await pending('b')
+  await rpc('cancel', { sessionId: 'b', requestId: next.requestId })
+  await second
+  assert.deepEqual((await watch(remaining.revision)).sessions, [])
+  const another = assert.rejects(call(b), { message: 'CANCELLED' })
+  assert.notEqual((await watch()).sessions[0].key, both.sessions[1].key)
+  await b.ctx.dispose()
+  await another
+  assert.deepEqual((await watch()).sessions, [])
+})
+
+test('waiting snapshots reject non-owners and malformed requests and release disconnected watchers', async t => {
+  const { ctx, agent, call, rpc } = await fixture(t)
+  for (const peer of [null, { ...owner, principal: { kind: 'guest' } }, { ...owner, interactions: 'none' }]) {
+    assert.equal((await rpc('waiting', {}, peer)).error.code, 'FORBIDDEN')
+  }
+  for (const data of [{ sessionId: 'a' }, { after: [] }, { waitMs: 10001 }, { waitMs: -1 }, { values: token }]) {
+    assert.equal((await rpc('waiting', data)).error.code, 'INVALID_INPUT')
+  }
+  const controller = new AbortController()
+  const work = assert.rejects(call(agent('a'), 'cloak_run', input, controller.signal), { message: 'CANCELLED' })
+  const snapshot = await rpc('waiting', {})
+  assert.equal(snapshot.ok, true)
+  const follow = { after: snapshot.value.revision, waitMs: 10000 }
+  const peer = new AbortController()
+  const closed = rpc('waiting', follow, { ...owner, signal: peer.signal })
+  const active = rpc('waiting', follow)
+  peer.abort()
+  assert.equal((await closed).value, null)
+  assert.deepEqual(await rpc('waiting', {}), snapshot)
+  controller.abort()
+  await work
+  const afterAbort = (await active).value
+  assert.deepEqual(afterAbort.sessions, [])
+  const idle = rpc('waiting', { ...follow, after: afterAbort.revision })
+  await ctx.dispose()
+  assert.equal((await idle).value, null)
+})
+
 test('simultaneous sessions reject foreign IDs, invalid submissions, duplicate answers and stale requests', async t => {
   const { agent, call, pending, respond, rpc } = await fixture(t)
   const a = agent('a'), b = agent('b')
@@ -241,7 +312,7 @@ test('the same prompt can be submitted after an hour of waiting for input', asyn
 
 test('a mixed prompt stays open only while its reused credential is valid', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_777_000_000_000 })
-  const { agent, call, pending, respond } = await fixture(t)
+  const { agent, call, pending, respond, rpc } = await fixture(t)
   const a = agent('timed-reuse')
   const first = call(a)
   await respond(await pending(a.id), undefined, '15m')
@@ -251,8 +322,10 @@ test('a mixed prompt stays open only while its reused credential is valid', asyn
   assert.equal(prompt.expiresAt, prompt.reusedUntil[spec.name])
   t.mock.timers.tick(900_000 - 1)
   assert.deepEqual(await pending(a.id), prompt)
+  assert.equal((await rpc('waiting', {})).value.sessions.length, 1)
   t.mock.timers.tick(1)
   assert.equal(await work, 'CANCELLED')
+  assert.deepEqual((await rpc('waiting', {})).value.sessions, [])
   assert.equal((await respond(prompt, { EXTRA: 'demo' })).error, 'STALE_REQUEST')
 })
 

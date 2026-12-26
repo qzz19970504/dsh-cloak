@@ -78,6 +78,8 @@ export function createCloakPanel(React) {
 .cloak-panel .cp-prompt{position:absolute;left:calc(var(--indent) - 24px);color:var(--accent)}
 .cloak-panel .cp-word{animation:cloak-word .14s ease-out both}
 .cloak-panel .cp-word+.cp-word{font-size:17px;color:var(--accent);font-weight:550;animation-delay:65ms}
+.cloak-panel .cp-move{margin-left:auto;display:flex;align-items:center;justify-content:center;gap:5px;min-width:28px;min-height:28px;color:var(--muted);font:500 12px/18px var(--sans)}
+.cloak-panel .cp-move svg{flex:none}
 @keyframes cloak-word{from{transform:translateX(-2px);opacity:.2}to{transform:translateX(0);opacity:1}}
 .cloak-panel .cp-error{color:var(--danger)}
 .cloak-panel .cp-form{position:relative;display:flex;flex:1 0 120px;flex-direction:column;min-height:0}
@@ -139,6 +141,12 @@ export function createCloakPanel(React) {
 .cloak-panel :is(button:not(:disabled),summary,.cp-scopes label):hover{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .cloak-panel .cp-idle,.cloak-panel .cp-submitted{margin:auto;padding:14px;color:var(--muted)}
 .cloak-panel .cp-submitted{font:600 16px/24px var(--sans);color:var(--accent)}
+@container (min-width:600px){
+  .cloak-panel .cp-foot{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:16px}
+  .cloak-panel .cp-scopes{justify-content:flex-start;gap:clamp(12px,3cqw,24px)}
+  .cloak-panel .cp-actions{grid-area:1/2}
+  .cloak-panel :is(.cp-note,.cp-error){grid-column:1/-1}
+}
 @container (max-height:228px){
   .cloak-panel .cp-head{height:28px;padding-top:4px}
   .cloak-panel .cp-purpose{line-height:20px}
@@ -156,6 +164,7 @@ export function createCloakPanel(React) {
   .cloak-panel .cp-scopes{gap:3px}
 }
 @container (max-width:240px){
+  .cloak-panel .cp-move span{display:none}
   .cloak-panel .cp-scopes{display:grid;grid-template-columns:1fr 1fr}
   .cloak-panel .cp-scopes>span{display:none}
   .cloak-panel .cp-kind{flex-shrink:1}
@@ -182,8 +191,12 @@ export function createCloakPanel(React) {
     const left = Math.max(0, Math.ceil(ms / 1000))
     return String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0')
   }
-  function Header() {
-    return h('div', { className: 'cp-head' }, prompt, h('span', { className: 'cp-word' }, 'cloak'), ' ', h('span', { className: 'cp-word' }, 'run'))
+  function Header({ moveLabel, onMove, busy, onKeyDown }) {
+    return h('div', { className: 'cp-head', onKeyDown }, prompt,
+      h('span', { className: 'cp-word' }, 'cloak'), ' ', h('span', { className: 'cp-word' }, 'run'),
+      onMove && h('button', { type: 'button', className: 'cp-move', disabled: busy, title: moveLabel,
+        'aria-label': moveLabel, onMouseDown: event => event.preventDefault(), onClick: onMove },
+        icon('cp-position', 16, 16, 'M2 2.5h12v11H2zM10 2.5v11M2 10h8'), h('span', null, moveLabel)))
   }
   function Preview({ request }) {
     const command = text(request.command ?? request.script_path)
@@ -243,7 +256,7 @@ export function createCloakPanel(React) {
           onClick: () => reveal(!show) }, icon('cp-eye', 18, 16,
           'M1.5 8Q9-2 16.5 8Q9 18 1.5 8ZM11.3 8a2.3 2.3 0 1 1-4.6 0 2.3 2.3 0 0 1 4.6 0' + (show ? 'M2 1l14 14' : ''), 1.2))))
   }
-  function Request({ request, onSubmit, onCancel }) {
+  function Request({ request, onSubmit, onCancel, moveLabel, onMove }) {
     const [now, setNow] = React.useState(Date.now)
     const [controls] = React.useState(() => new Map())
     const [reuse, setReuse] = React.useState(false)
@@ -333,7 +346,7 @@ export function createCloakPanel(React) {
       void finish(command === 'cancel')
     }
     // A form landmark without implicit browser submission avoids accepting an IME confirmation.
-    return h(React.Fragment, null, h(Header),
+    return h(React.Fragment, null, h(Header, { moveLabel, onMove, busy, onKeyDown }),
       h('div', { className: 'cp-form', role: 'form', 'aria-label': '填写凭证', 'aria-busy': busy, onKeyDown,
         onFocus(event) { if (event.target.closest('.cp-box')) setManual(false) } },
         h('div', { className: 'cp-body', ref: scroller },

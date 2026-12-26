@@ -1,7 +1,7 @@
 {
   "name": "dsh-cloak",
   "version": "0.1.3",
-  "description": "Session-scoped credentials for local Bash tasks in the DSH sidebar",
+  "description": "Session-scoped credentials for local Bash tasks in DSH",
   "private": true,
   "type": "module",
   "engines": { "dsh": "^0.3.0-rc.2", "node": ">=22.14.0" },
@@ -17,8 +17,10 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-theme"
       ]
     }

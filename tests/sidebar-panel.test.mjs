@@ -91,6 +91,20 @@ test('the question rail and keyboard footer preserve masked input and escape req
   assert.doesNotMatch(readFileSync(panelURL, 'utf8'), /dangerouslySetInnerHTML|localStorage|sessionStorage|console\.|fetch\(/)
 })
 
+test('an active prompt has one named, non-submit position control in its header', async () => {
+  for (const moveLabel of ['移到右侧', '移到上方']) {
+    const props = { moveLabel, onMove() {} }
+    const html = await render(request, props)
+    const header = html.slice(html.indexOf('class="cp-head"'), html.indexOf('class="cp-form"'))
+    assert.equal(header.match(/<button /g)?.length, 1)
+    assert.match(header, /<button type="button"/)
+    assert.ok(header.includes(`aria-label="${moveLabel}"`) && header.includes(`>${moveLabel}<`))
+    for (const state of [{ submitted: true }, { leaving: true }, { reconnecting: true }]) {
+      assert.ok(!(await render(null, { ...props, ...state })).includes(moveLabel))
+    }
+  }
+})
+
 test('the masked caret follows selection and horizontal scrolling without reading or copying a value', async () => {
   const { cloakCaretOffset } = await import(panelURL)
   assert.equal(typeof cloakCaretOffset, 'function')

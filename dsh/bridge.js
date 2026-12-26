@@ -27,10 +27,14 @@ function answer({ values, reuse }, { missing, byteBudget }) {
 export class SidebarBridge {
   #pending = new Map()
   #waiting = new Map()
+  #revision = randomUUID()
   #closed = false
 
   #notify(id) {
+    this.#revision = randomUUID()
     for (const settle of this.#waiting.get(id) ?? []) settle()
+    // null is the single sidebar subscription, independent of the open form.
+    for (const settle of this.#waiting.get(null) ?? []) settle()
   }
 
   #current(id) {
@@ -66,17 +70,15 @@ export class SidebarBridge {
       const cancel = () => finish(null)
       const timer = expiresAt === null ? undefined : setTimeout(cancel, expiresAt - Date.now())
       signal.addEventListener('abort', cancel, { once: true })
-      this.#pending.set(sessionId, { details, finish, cancel, allowed })
+      this.#pending.set(sessionId, { details, finish, cancel, allowed, key: randomUUID() })
       this.#notify(sessionId)
     })
   }
 
-  async #poll({ sessionId, after, waitMs = 0 }, signal) {
-    const before = this.#current(sessionId)?.details ?? null
-    if (!waitMs || (before?.requestId ?? null) !== after) return before
+  #wait(sessionId, waitMs, signal) {
     const listeners = this.#waiting.get(sessionId) ?? new Set()
     this.#waiting.set(sessionId, listeners)
-    await new Promise(resolve => {
+    return new Promise(resolve => {
       const settle = () => {
         clearTimeout(timer)
         listeners.delete(settle)
@@ -88,7 +90,21 @@ export class SidebarBridge {
       listeners.add(settle)
       signal.addEventListener('abort', settle, { once: true })
     })
-    return this.#current(sessionId)?.details ?? null
+  }
+
+  async #poll(sessionId, after, waitMs, signal) {
+    const current = sessionId === null ? this.#revision : this.#current(sessionId)?.details.requestId ?? null
+    if (waitMs && current === after) await this.#wait(sessionId, waitMs, signal)
+    if (signal.aborted || this.#closed) return null
+    if (sessionId !== null) return this.#current(sessionId)?.details ?? null
+
+    // The sidebar never needs prompt details or an ID that can answer a request.
+    const sessions = []
+    for (const id of this.#pending.keys()) {
+      const request = this.#current(id)
+      if (request) sessions.push({ sessionId: id, key: request.key })
+    }
+    return { revision: this.#revision, sessions }
   }
 
   #respond(endpoint, payload) {
@@ -115,14 +131,16 @@ export class SidebarBridge {
     try {
       if (this.#closed || peer?.principal?.kind !== 'owner' || peer.interactions !== 'answer'
         || peer.signal.aborted || signal.aborted) return failure('FORBIDDEN')
-      if (!record(payload) || typeof payload.sessionId !== 'string' || !payload.sessionId) return failure('INVALID_INPUT')
-      if (endpoint === 'pending') {
+      const sidebar = endpoint === 'waiting'
+      if (!record(payload) || (!sidebar && (typeof payload.sessionId !== 'string' || !payload.sessionId))) return failure('INVALID_INPUT')
+      if (sidebar || endpoint === 'pending') {
         const { after, waitMs = 0 } = payload
-        if (Object.keys(payload).some(key => !['sessionId', 'after', 'waitMs'].includes(key))
+        const keys = sidebar ? ['after', 'waitMs'] : ['sessionId', 'after', 'waitMs']
+        if (Object.keys(payload).some(key => !keys.includes(key))
           || (after != null && typeof after !== 'string') || !Number.isInteger(waitMs) || waitMs < 0 || waitMs > 10_000) return failure('INVALID_INPUT')
         const active = AbortSignal.any([signal, peer.signal])
-        const details = await this.#poll(payload, active)
-        return { ok: true, value: active.aborted ? null : structuredClone(details) }
+        const value = await this.#poll(sidebar ? null : payload.sessionId, after, waitMs, active)
+        return { ok: true, value: active.aborted ? null : structuredClone(value) }
       }
       if (endpoint !== 'submit' && endpoint !== 'cancel') return failure('INVALID_INPUT')
       return { ok: true, value: this.#respond(endpoint, payload) }
