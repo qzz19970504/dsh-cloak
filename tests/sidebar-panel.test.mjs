@@ -9,7 +9,7 @@ const request = {
   sessionId: 'demo-session', requestId: 'demo-request', command: 'test -n "$DEMO_TOKEN" && printf OK',
   cwd: '/example', description: '离线验证 <img src=x onerror=x()>',
   missing: [{ name: 'DEMO_TOKEN', kind: 'env' }, { name: 'DEMO_KEY', kind: 'file' }],
-  reused: ['DEMO_USER'], reusedUntil: {}, byteBudget: 1024, expiresAt: Date.now() + 180_000,
+  reused: ['DEMO_USER'], reusedUntil: {}, byteBudget: 1024, expiresAt: null,
 }
 
 async function render(details = request, props = {}) {
@@ -79,7 +79,8 @@ test('the focused empty password prompt leaves room for the block without shifti
 
 test('the question rail and keyboard footer preserve masked input and escape request text', async () => {
   const html = await render()
-  for (const term of ['>cloak<', '>run<', 'role="timer"', 'DEMO_TOKEN', 'DEMO_KEY', 'DEMO_USER', '/example', 'printf OK', '离线验证 &lt;img', 'Enter', '提交', 'Esc', '取消', '切换期限', '显示 DEMO_TOKEN', '显示 DEMO_KEY', '请核对命令，脚本可读取和发送凭证。', '输入或粘贴密码', 'cp-caret', 'cp-eye']) {
+  assert.ok(!html.includes('role="timer"') && !html.includes('请求剩余时间'))
+  for (const term of ['>cloak<', '>run<', 'DEMO_TOKEN', 'DEMO_KEY', 'DEMO_USER', '/example', 'printf OK', '离线验证 &lt;img', 'Enter', '提交', 'Esc', '取消', '切换期限', '显示 DEMO_TOKEN', '显示 DEMO_KEY', '请核对命令，脚本可读取和发送凭证。', '输入或粘贴密码', 'cp-caret', 'cp-eye']) {
     assert.ok(html.includes(term), term)
   }
   assert.equal(html.match(/>\?<\/span>/g)?.length, 2)
@@ -146,8 +147,10 @@ for (const action of ['submit', 'cancel']) {
   })
 }
 
-test('single-use is the only checked option, and timers are shown for previously supplied inputs', async () => {
-  const html = await render({ ...request, reusedUntil: { DEMO_USER: Date.now() + 7 * 60_000 } })
+test('single-use stays selected and only the reused credential shows remaining time', async () => {
+  const expiresAt = Date.now() + 7 * 60_000
+  const html = await render({ ...request, expiresAt, reusedUntil: { DEMO_USER: expiresAt } })
+  assert.ok(!html.includes('role="timer"') && !html.includes('请求剩余时间'))
   for (const label of ['有效期', '仅本次', '15m', '1h', '会话', '>[<', '>]<', '剩余', '07:00']) assert.ok(html.includes(label), label)
   assert.doesNotMatch(html, /◉|○/)
   const radios = html.match(/<input [^>]*type="radio"[^>]*>/g)

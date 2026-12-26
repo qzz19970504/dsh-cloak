@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const details = {
   sessionId: 'a', requestId: 'id-a', command: 'printf ok', cwd: '/example', description: 'demo task',
-  missing: [{ name: 'DEMO_TOKEN', kind: 'env' }], reused: [], expiresAt: Date.now() + 90000,
+  missing: [{ name: 'DEMO_TOKEN', kind: 'env' }], reused: [], expiresAt: null,
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const panelSlot = 'shell.overlay'
@@ -292,11 +292,13 @@ test('reconnecting to a new request cancels the disconnected request deadline', 
 })
 
 for (const method of ['submit', 'cancel']) {
-  test('one active ' + method + ' clears the form before a non-interactive slide-out', async t => {
+  test('after an hour of input, ' + method + ' clears the form before a non-interactive slide-out', async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
     const f = await fixture(t)
     f.calls[0].finish(details)
     await flush()
+    t.mock.timers.tick(3_600_000)
+    assert.equal(f.render()?.request, details)
     assert.equal(f.calls[1].params.after, details.requestId)
     const panel = f.render()
     const answer = method === 'submit' ? panel.onSubmit(submission) : panel.onCancel()

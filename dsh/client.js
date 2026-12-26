@@ -80,10 +80,13 @@ export function createCloakClient(React, Panel) {
         function show(request) {
           update({ sessionId: request.sessionId, key: ++generation, request }, request.expiresAt)
         }
+        function isValidExpiry({ expiresAt }) {
+          return expiresAt === null || (Number.isFinite(expiresAt) && expiresAt > Date.now())
+        }
         async function answer(view, method, body) {
           const request = view.request
           if (disposed || !request || view !== state || answering?.view === view ||
-            mounted.getSnapshot() !== request.sessionId || Date.now() >= request.expiresAt) return false
+            mounted.getSnapshot() !== request.sessionId || !isValidExpiry(request)) return false
           const { sessionId, requestId } = request
           const { signal } = lifetime
           const attempt = { view, closed: false }
@@ -91,7 +94,7 @@ export function createCloakClient(React, Panel) {
           try {
             const reply = await ctx.connection.rpc.call('/dsh-cloak', method, { sessionId, requestId, ...body }, signal)
             if (reply.ok !== true || reply.value?.ok !== true || signal.aborted ||
-              state !== view || Date.now() >= request.expiresAt) return false
+              state !== view || !isValidExpiry(request)) return false
             if (method === 'submit') {
               update({ sessionId, key: view.key, request: null, submitted: true }, Date.now() + confirmation)
             } else leave()
@@ -178,8 +181,7 @@ export function createCloakClient(React, Panel) {
               if (after !== pendingId() && (!result.value || result.value.requestId === after)) continue
               if (!result.ok) throw Error()
               const next = result.value
-              if (next != null && (!next.requestId || next.sessionId !== sessionId ||
-                !Number.isFinite(next.expiresAt) || next.expiresAt <= Date.now())) throw Error()
+              if (next != null && (!next.requestId || next.sessionId !== sessionId || !isValidExpiry(next))) throw Error()
               if (!next) {
                 if (state?.reconnecting) update(null)
                 else if (state?.request) {

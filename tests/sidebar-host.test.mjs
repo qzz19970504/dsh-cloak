@@ -147,7 +147,8 @@ test('native tools accept only metadata, use session cwd and redact canonical an
   assert.deepEqual(prompt.missing, [spec])
   assert.equal(prompt.byteBudget, 262144)
   assert.deepEqual(prompt.reused, [])
-  assert.ok(prompt.requestId && prompt.expiresAt > Date.now())
+  assert.ok(prompt.requestId)
+  assert.equal(prompt.expiresAt, null)
   const closed = pending(a.id, { after: prompt.requestId, waitMs: 10000 })
   assert.deepEqual(await respond(prompt, undefined, '15m'), { ok: true })
   assert.equal(await closed, null)
@@ -225,8 +226,37 @@ test('denied, remote and malformed runs cannot open prompts or launch a local sh
   await assert.rejects(work, { message: 'CANCELLED' })
 })
 
-test('tool abort, session disposal, prompt timeout and plugin unload drain waiters without retaining values', async t => {
+test('the same prompt can be submitted after an hour of waiting for input', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_777_000_000_000 })
+  const { agent, call, pending, respond } = await fixture(t)
+  const a = agent('long-wait')
+  const work = call(a).catch(error => error.message)
+  const prompt = await pending(a.id)
+  t.mock.timers.tick(3_600_000)
+  assert.deepEqual(await pending(a.id), prompt)
+  assert.deepEqual(await respond(prompt), { ok: true })
+  assert.equal((await work).exit_code, 0)
+  assert.equal(await pending(a.id), null)
+})
+
+test('a mixed prompt stays open only while its reused credential is valid', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_777_000_000_000 })
+  const { agent, call, pending, respond } = await fixture(t)
+  const a = agent('timed-reuse')
+  const first = call(a)
+  await respond(await pending(a.id), undefined, '15m')
+  await first
+  const work = call(a, 'cloak_run', { ...input, secrets: [spec, { name: 'EXTRA' }] }).catch(error => error.message)
+  const prompt = await pending(a.id)
+  assert.equal(prompt.expiresAt, prompt.reusedUntil[spec.name])
+  t.mock.timers.tick(900_000 - 1)
+  assert.deepEqual(await pending(a.id), prompt)
+  t.mock.timers.tick(1)
+  assert.equal(await work, 'CANCELLED')
+  assert.equal((await respond(prompt, { EXTRA: 'demo' })).error, 'STALE_REQUEST')
+})
+
+test('tool abort, session disposal and plugin unload drain waiters without retaining values', async t => {
   const { ctx, agent, call, pending, respond, tools } = await fixture(t)
   const a = agent('a')
   const controller = new AbortController()
@@ -235,9 +265,6 @@ test('tool abort, session disposal, prompt timeout and plugin unload drain waite
   controller.abort(Error(token))
   await aborted
   assert.equal((await respond(first)).error, 'STALE_REQUEST')
-  const timed = assert.rejects(call(a), { message: 'PROMPT_TIMEOUT' })
-  t.mock.timers.tick(180000)
-  await timed
   assert.equal(await pending('a'), null)
   const cancelled = assert.rejects(call(a), { message: 'CANCELLED' })
   await a.ctx.dispose()

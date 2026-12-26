@@ -35,7 +35,8 @@ export class SidebarBridge {
 
   #current(id) {
     const request = this.#pending.get(id)
-    if (request && request.details.expiresAt <= Date.now()) request.expire()
+    const expiresAt = request?.details.expiresAt
+    if (expiresAt != null && expiresAt <= Date.now()) request.cancel()
     return this.#pending.get(id)
   }
 
@@ -44,29 +45,28 @@ export class SidebarBridge {
     if (this.#pending.has(sessionId)) throw Error('BUSY')
     const names = new Set(missing.map(s => s.name))
     const reused = input.secrets.map(s => s.name).filter(name => !names.has(name))
-    const deadline = Date.now() + 180_000
-    const expiresAt = Math.min(deadline, ...Object.values(reusedUntil))
-    if (expiresAt <= Date.now()) return Promise.resolve(null)
+    // Input has no time limit. Only a credential this request relies on can expire.
+    const deadlines = Object.values(reusedUntil)
+    const expiresAt = deadlines.length ? Math.min(...deadlines) : null
+    if (expiresAt !== null && expiresAt <= Date.now()) return Promise.resolve(null)
     const details = {
       sessionId, requestId: randomUUID(), description: input.description, cwd: input.cwd, expiresAt,
       ...(input.command === undefined ? { script_path: input.script_path } : { command: input.command }),
       missing: missing.map(({ name, kind }) => ({ name, kind })), reused, reusedUntil, byteBudget,
     }
-    return new Promise((resolve, reject) => {
+    return new Promise(resolve => {
       const finish = result => {
         if (this.#pending.get(sessionId)?.details !== details) return
         this.#pending.delete(sessionId)
         clearTimeout(timer)
         signal.removeEventListener('abort', cancel)
         this.#notify(sessionId)
-        if (result instanceof Error) reject(result)
-        else resolve(result)
+        resolve(result)
       }
       const cancel = () => finish(null)
-      const expire = () => finish(expiresAt < deadline ? null : Error('PROMPT_TIMEOUT'))
-      const timer = setTimeout(expire, expiresAt - Date.now())
+      const timer = expiresAt === null ? undefined : setTimeout(cancel, expiresAt - Date.now())
       signal.addEventListener('abort', cancel, { once: true })
-      this.#pending.set(sessionId, { details, finish, cancel, expire, allowed })
+      this.#pending.set(sessionId, { details, finish, cancel, allowed })
       this.#notify(sessionId)
     })
   }

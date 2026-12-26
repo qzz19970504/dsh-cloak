@@ -72,16 +72,14 @@ export function createCloakPanel(React) {
 .cloak-panel :is(button,summary){cursor:pointer;touch-action:manipulation}
 .cloak-panel button:disabled{opacity:.55;cursor:default}
 .cloak-panel :focus-visible,.cloak-panel .cp-scopes input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px}
-.cloak-panel :is(.cp-head,.cp-row,.cp-box,.cp-cached,.cp-actions,summary,.cp-timer,.cp-scopes),.cloak-panel .cp-actions button{display:flex;align-items:center;gap:6px}
+.cloak-panel :is(.cp-head,.cp-row,.cp-box,.cp-cached,.cp-actions,summary,.cp-scopes),.cloak-panel .cp-actions button{display:flex;align-items:center;gap:6px}
 .cloak-panel :is(.cp-head,.cp-body,.cp-foot){padding-inline:var(--indent) var(--right)}
 .cloak-panel .cp-head{position:relative;flex:none;height:34px;padding-top:10px;gap:10px;font:700 18px/22px var(--mono)}
 .cloak-panel .cp-prompt{position:absolute;left:calc(var(--indent) - 24px);color:var(--accent)}
 .cloak-panel .cp-word{animation:cloak-word .14s ease-out both}
 .cloak-panel .cp-word+.cp-word{font-size:17px;color:var(--accent);font-weight:550;animation-delay:65ms}
 @keyframes cloak-word{from{transform:translateX(-2px);opacity:.2}to{transform:translateX(0);opacity:1}}
-.cloak-panel .cp-timer{margin-left:auto;gap:4px;color:var(--sub);font-size:14px;font-weight:500;font-variant-numeric:tabular-nums}
-.cloak-panel .cp-timer svg{color:var(--muted)}
-.cloak-panel .cp-timer[data-soon=true],.cloak-panel .cp-error{color:var(--danger)}
+.cloak-panel .cp-error{color:var(--danger)}
 .cloak-panel .cp-form{position:relative;display:flex;flex:1 0 120px;flex-direction:column;min-height:0}
 .cloak-panel .cp-form::before{content:"";position:absolute;pointer-events:none;top:0;bottom:23px;left:calc(var(--indent) - 16px);width:10px;border-left:1px solid var(--rail);border-bottom:1px solid var(--rail);border-bottom-left-radius:6px}
 .cloak-panel .cp-body{flex:1 1 auto;min-height:42px;overflow:auto;overscroll-behavior:contain;scroll-padding:4px;scrollbar-width:thin;scrollbar-color:var(--rail) transparent}
@@ -179,15 +177,13 @@ export function createCloakPanel(React) {
       fill: 'none', stroke: 'currentColor', strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('path', { d: path }))
   }
   const prompt = icon('cp-prompt', 16, 16, 'M5.5 2.8 11 8l-5.5 5.2', 2.6)
-  const watch = icon('cp-clock', 12, 12, 'M11 6a5 5 0 1 1-10 0 5 5 0 1 1 10 0M6 3v3l2.5 1.5', 1.1)
   const arrows = icon('cp-arrows', 28, 14, 'M1 7h11M5.5 3 1 7l4.5 4M16 7h11m-4.5-4L27 7l-4.5 4', 1.2)
   function clock(ms) {
     const left = Math.max(0, Math.ceil(ms / 1000))
     return String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0')
   }
-  function Header({ remaining }) {
-    return h('div', { className: 'cp-head' }, prompt, h('span', { className: 'cp-word' }, 'cloak'), ' ', h('span', { className: 'cp-word' }, 'run'),
-      remaining > 0 && h('span', { className: 'cp-timer', role: 'timer', 'aria-label': '请求剩余时间', 'data-soon': remaining <= 30000 }, watch, clock(remaining)))
+  function Header() {
+    return h('div', { className: 'cp-head' }, prompt, h('span', { className: 'cp-word' }, 'cloak'), ' ', h('span', { className: 'cp-word' }, 'run'))
   }
   function Preview({ request }) {
     const command = text(request.command ?? request.script_path)
@@ -260,9 +256,8 @@ export function createCloakPanel(React) {
     const checked = React.useRef(null)
     const group = React.useId()
     const { expiresAt, reusedUntil = {}, reused = [], missing, byteBudget = 262144 } = request
-    const until = Math.min(expiresAt, ...Object.values(reusedUntil))
-    const remaining = until - now
-    const expired = !(remaining > 0)
+    const until = Math.min(expiresAt ?? Infinity, ...Object.values(reusedUntil))
+    const expired = !(until > now)
     const noSpace = byteBudget < missing.length
     React.useEffect(() => {
       if (expired || noSpace) return
@@ -292,10 +287,10 @@ export function createCloakPanel(React) {
       }
     }, [expired, manual])
     React.useEffect(() => {
-      if (expired) return
+      if (expired || !Number.isFinite(until)) return
       const timer = setInterval(() => setNow(Date.now()), 1000)
       return () => clearInterval(timer)
-    }, [expired])
+    }, [expired, until])
     if (expired) return h('p', { className: 'cp-idle', role: 'status' }, '请求已过期，请返回对话重新发起。')
     function validate() {
       const encoder = new TextEncoder()
@@ -338,7 +333,7 @@ export function createCloakPanel(React) {
       void finish(command === 'cancel')
     }
     // A form landmark without implicit browser submission avoids accepting an IME confirmation.
-    return h(React.Fragment, null, h(Header, { remaining }),
+    return h(React.Fragment, null, h(Header),
       h('div', { className: 'cp-form', role: 'form', 'aria-label': '填写凭证', 'aria-busy': busy, onKeyDown,
         onFocus(event) { if (event.target.closest('.cp-box')) setManual(false) } },
         h('div', { className: 'cp-body', ref: scroller },
@@ -367,7 +362,7 @@ export function createCloakPanel(React) {
   return function CloakPanel(props) {
     return h('section', { className: 'cloak-panel', 'data-theme': props.theme, 'aria-label': 'Cloak 本机凭证' }, h('style', null, css),
       props.submitted ? h('p', { className: 'cp-submitted', role: 'status' }, '✓ 已提交')
-        : props.leaving ? h(Header, {}) : props.request ? h(Request, { ...props, key: props.request.requestId })
+        : props.leaving ? h(Header) : props.request ? h(Request, { ...props, key: props.request.requestId })
         : h('p', { className: 'cp-idle', role: 'status' }, props.reconnecting ? '与本机服务的连接中断，正在重新连接…' : '当前会话没有待填写的凭证。'))
   }
 }

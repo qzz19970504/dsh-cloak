@@ -17,7 +17,7 @@ const parameters = object({
   timeoutMs: { type: 'integer', description: 'Command timeout in ms, 1–600000. Defaults to 120000.' },
 }, ['description', 'secrets'])
 const errors = new Set(['BUSY', 'INVALID_INPUT', 'INVALID_CREDENTIAL', 'KIND_MISMATCH', 'CANCELLED',
-  'PROMPT_TIMEOUT', 'PROMPT_UNAVAILABLE', 'FILE_ERROR', 'SHELL_UNAVAILABLE', 'HOST_UNSUPPORTED', 'SANDBOX_DENIED'])
+  'PROMPT_UNAVAILABLE', 'FILE_ERROR', 'SHELL_UNAVAILABLE', 'HOST_UNSUPPORTED', 'SANDBOX_DENIED'])
 
 export function apply(ctx) {
   const bridge = new SidebarBridge()
