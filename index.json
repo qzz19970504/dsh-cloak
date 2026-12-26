@@ -16,7 +16,7 @@
       "author": "qzz19970504",
       "homepage": "https://github.com/qzz19970504/dsh-cloak#readme",
       "repository": { "url": "https://github.com/qzz19970504/dsh-cloak" },
-      "icon": "https://raw.githubusercontent.com/qzz19970504/dsh-cloak/afc2404e00c80bfdcaead0b6b849a42c673e197e/icon.svg",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOSAxOSIgd2lkdGg9IjM2IiBoZWlnaHQ9IjM2IiBzaGFwZS1yZW5kZXJpbmc9ImNyaXNwRWRnZXMiPgogIDxwYXRoIGZpbGw9IiMyOWMzYWIiIGQ9Ik03IDFoNnYxaDJ2MmgxdjNoMXY1aDF2M2gxdjJoLTR2MWgtNHYtMkg4djFINHYxSDB2LTJoMnYtMmgxdi0zaDFWNmgxVjRoMVYyaDF6Ii8+CiAgPHBhdGggZmlsbD0iIzBmNmQ3MiIgZD0iTTEyIDJoMnYyaDF2M2gxdjVoMXYzaDF2MWgtNHYxaC0ydi0yaC0ydi0zaDJWN2gxVjRoLTF6TTUgMTFoMnYySDZ2Mkg0djFIMnYtMWgydi0yaDF6Ii8+CiAgPHBhdGggZmlsbD0iIzA5MWMzMCIgZD0iTTggNWg1djFoMXYxaDF2M2gtMnYxSDd2LTFINlY3aDFWNmgxek04IDEyaDN2MmgxdjJIOXYtMUg3di0yaDF6Ii8+CiAgPHBhdGggZmlsbD0iI2RkZmZmOCIgZD0iTTcgM2g0djFIOHYxSDd6TTkgOGgxdjJIOXptNCAwaDF2MmgtMXoiLz4KICA8cGF0aCBmaWxsPSIjZmZjYTc2IiBkPSJNOCAxMWgzdjJIOHoiLz4KPC9zdmc+Cg==",
       "metadata": {
         "keywords": ["DeepSeek Harness", "DSH", "Cloak", "Bash", "credentials", "secrets", "凭证", "密码", "环境变量", "临时文件", "输出脱敏", "会话复用"]
       },
